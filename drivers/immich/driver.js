@@ -3,6 +3,8 @@
 const Homey = require('homey');
 const ImmichApi = require('../../lib/ImmichApi');
 
+const NO_ALBUM_ID = '__none__';
+
 class ImmichDriver extends Homey.Driver {
 
   async onInit() {
@@ -117,6 +119,25 @@ class ImmichDriver extends Homey.Driver {
 
     this.homey.flow.getActionCard('trigger_job')
       .registerRunListener((args) => args.device.cmdTriggerJob(args.job));
+
+    // Album, description and date are optional and arrive as undefined when
+    // left empty. The "No album" entry lets a user clear a chosen album again.
+    const uploadImageCard = this.homey.flow.getActionCard('upload_image');
+    uploadImageCard.registerRunListener((args) => args.device.cmdUploadImage({
+      image: args.droptoken,
+      albumId: args.album?.id === NO_ALBUM_ID ? undefined : args.album?.id,
+      description: args.description,
+      takenAt: args.taken_at,
+    }));
+    uploadImageCard.getArgument('album')
+      .registerAutocompleteListener(async (query, args) => {
+        const api = args.device?._api;
+        if (!api) return [];
+        const albums = await api.getAlbums().catch(() => []);
+        return [{ id: NO_ALBUM_ID, albumName: 'No album' }, ...(Array.isArray(albums) ? albums : [])]
+          .filter((a) => (a.albumName ?? '').toLowerCase().includes(query.toLowerCase()))
+          .map((a) => ({ id: a.id, name: a.albumName }));
+      });
   }
 
   triggerNewAsset(device, tokens) {

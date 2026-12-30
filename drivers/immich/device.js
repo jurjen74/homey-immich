@@ -2,6 +2,9 @@
 
 const Homey = require('homey');
 const ImmichApi = require('../../lib/ImmichApi');
+const {
+  parseTakenAt, buildFilename, formatWithOffset, captureDateSniffer,
+} = require('../../lib/uploadUtils');
 
 class ImmichDevice extends Homey.Device {
 
@@ -277,13 +280,14 @@ class ImmichDevice extends Homey.Device {
     const startOfToday = new Date();
     startOfToday.setHours(0, 0, 0, 0);
     const result = await this._api.searchAssets({ createdAfter: startOfToday, size: 1 });
-    return (result?.assets?.total ?? 0) > 0;
+    // Immich 4 dropped `assets.total` from search responses; look at the items.
+    return (result?.assets?.items?.length ?? 0) > 0;
   }
 
   async cmdHasUploadsInLastMinutes(minutes) {
     const since = new Date(Date.now() - minutes * 60 * 1000);
     const result = await this._api.searchAssets({ createdAfter: since, size: 1 });
-    return (result?.assets?.total ?? 0) > 0;
+    return (result?.assets?.items?.length ?? 0) > 0;
   }
 
   async cmdRandomPhoto() {
@@ -348,6 +352,68 @@ class ImmichDevice extends Homey.Device {
 
   async cmdSetDescription(assetId, description) {
     await this._api.updateAsset(assetId, { description });
+  }
+
+  // Uploads a Homey image (the upload card's droptoken) and then applies the
+  // optional description, date and album. Runs those on a duplicate too, so
+  // repeating a flow after a partial failure completes it.
+  async cmdUploadImage({
+    image, albumId, description, takenAt,
+  }) {
+    if (!image || typeof image.getStream !== 'function') throw new Error('No image to upload');
+
+    const timeZone = this.homey.clock.getTimezone();
+    const givenDate = parseTakenAt(takenAt, timeZone);
+    if (!givenDate && takenAt !== undefined && String(takenAt).trim()) {
+      this.log(`Upload: could not read the date "${takenAt}", using the current time`);
+    }
+    const fileCreatedAt = givenDate ?? new Date();
+
+    const stream = await image.getStream();
+    const meta = stream.meta ?? stream;
+    const contentType = meta.contentType || 'image/jpeg';
+    // Attach the sniffer and start the upload in the same tick: a 'data'
+    // listener sets the stream flowing, and the upload must be piped by then.
+    const sniffer = captureDateSniffer();
+    stream.on('data', sniffer.push);
+    const result = await this._api.uploadAsset({
+      stream,
+      filename: buildFilename(meta.filename, contentType, fileCreatedAt),
+      contentType,
+      fileCreatedAt,
+    });
+    if (!result?.id) throw new Error('No asset ID in response');
+    const duplicate = result.status === 'duplicate';
+
+    // Immich shows an image that has no capture date of its own at the UTC
+    // time of fileCreatedAt, hours off for most users. Setting dateTimeOriginal
+    // with a UTC offset fixes that. A date from the card always wins; without
+    // one the upload time is set, but only on a new image that has no capture
+    // date of its own, and without failing the card if Immich refuses.
+    const updates = {};
+    const text = typeof description === 'string' ? description.trim() : '';
+    if (text) updates.description = text;
+    if (givenDate) updates.dateTimeOriginal = formatWithOffset(givenDate, timeZone);
+    const requested = Object.keys(updates).length > 0;
+    if (!givenDate && !duplicate && !sniffer.found) updates.dateTimeOriginal = formatWithOffset(fileCreatedAt, timeZone);
+
+    try {
+      if (Object.keys(updates).length > 0) {
+        await this._api.updateAsset(result.id, updates).catch((err) => {
+          if (requested) throw err;
+          this.log(`Upload: could not set the time zone of ${result.id}: ${err.message}`);
+        });
+      }
+      if (albumId) {
+        const [added] = await this._api.addToAlbum(albumId, [result.id]);
+        // Immich reports per-asset failures in a 200 response.
+        if (added?.success === false && added.error !== 'duplicate') throw new Error(added.error ?? 'not added to album');
+      }
+    } catch (err) {
+      throw new Error(`Image was uploaded, but the description, date or album could not be set: ${err.message}`);
+    }
+
+    return { asset_id: result.id, duplicate };
   }
 
   async cmdTriggerJob(jobId) {
