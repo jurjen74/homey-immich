@@ -5,7 +5,7 @@ Connects [Immich](https://immich.app) — the self-hosted photo and video manage
 ## Requirements
 
 - Homey Pro (2023 or later) for the dashboard widget
-- Immich v2.7.5 or later (including v3.x)
+- Immich v2.7.5 or later (including v3.x and v4.x)
 - An Immich API key (generate one in Immich → Account Settings → API Keys)
 
 ## Setup
@@ -44,6 +44,8 @@ Multiple Immich instances are supported by adding more than one device.
 ## Actions
 
 **Get a random photo** — fetches a random asset from Immich and provides its asset ID, type, filename, date taken, thumbnail URL, and a Photo image token for use in subsequent cards.
+
+**Upload an image** — uploads an image tag from another flow card (a camera snapshot, a doorbell image) to Immich. Three optional fields: an album to add it to, a description, and the date taken. The date field accepts tags and understands ISO 8601 (`2026-12-30T16:28:00`), day-first dates (`30-12-2026 16:28`) and Unix timestamps; a date without a UTC offset is read in Homey's time zone. A date you fill in always wins. Without one (or with one that can't be read) Immich uses the capture date stored in the image, and for an image that has none the moment of uploading, shown in Homey's time zone. Provides the new asset's ID and whether the image was already in Immich as tokens. Images only. The API key needs the `asset.upload` and `asset.update` permissions, plus `albumAsset.create` when you choose an album.
 
 **Add to album / Remove from album** — moves an asset into or out of an album. The album is selected from an autocomplete list of your albums.
 
